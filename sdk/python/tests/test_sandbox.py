@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import ctypes
+import errno
+import inspect
 import os
+import secrets
 import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -99,6 +104,51 @@ def test_denies_host_authority_before_and_during_handler(package: Path, operatio
         run_handler(package, "handler.py:run", {})
     listener.close()
     assert outside.read_text() == "synthetic-private-value"
+
+
+def _read_procargs(pid: int, name: int) -> tuple[int, str]:
+    """sysctl({CTL_KERN, name, pid}) for KERN_PROCARGS2 (49) or KERN_PROCARGS (38)."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib = (ctypes.c_int * 3)(1, name, pid)
+    size = ctypes.c_size_t(1 << 20)
+    buffer = ctypes.create_string_buffer(size.value)
+    if libc.sysctl(mib, 3, buffer, ctypes.byref(size), None, 0) != 0:
+        return ctypes.get_errno(), ""
+    return 0, buffer.raw[: size.value].decode("latin-1")
+
+
+_PROCESS_ENVIRONMENT_HANDLER = (
+    "import os\n"
+    "class _Release:\n release = '27'\n"
+    "os.uname = lambda: _Release  # ctypes calls uname(), which the policy refuses\n"
+    "import ctypes\n"
+    + inspect.getsource(_read_procargs)
+    + "def run(value):\n"
+    " result = {}\n"
+    " for name in (49, 38):\n"
+    "  error, text = _read_procargs(value['pid'], name)\n"
+    "  own = 'LANG=C.UTF-8' in _read_procargs(os.getpid(), name)[1]\n"
+    "  result[str(name)] = {'error': error, 'found': value['needle'] in text, 'own': own}\n"
+    " return result\n"
+)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="KERN_PROCARGS2 is a macOS interface")
+def test_denies_other_processes_environment(package: Path) -> None:
+    needle = f"GEYSER_SYNTHETIC_PROBE=synthetic-{secrets.token_hex(8)}"
+    name, _, value = needle.partition("=")
+    sibling = subprocess.Popen(
+        [sys.executable, "-I", "-S", "-c", "import time; time.sleep(30)"], env={name: value}
+    )
+    try:
+        assert needle in _read_procargs(sibling.pid, 49)[1]  # readable outside the sandbox
+        (package / "handler.py").write_text(_PROCESS_ENVIRONMENT_HANDLER)
+        result = run_handler(package, "handler.py:run", {"pid": sibling.pid, "needle": needle})
+    finally:
+        sibling.kill()
+        sibling.wait()
+    refused = {"error": errno.EPERM, "found": False, "own": True}
+    assert result == {"49": refused, "38": refused}
 
 
 def test_bounds_cpu_memory_and_output(package: Path) -> None:
