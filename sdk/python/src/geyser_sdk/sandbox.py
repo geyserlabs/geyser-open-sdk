@@ -259,6 +259,11 @@ def _command(
             [
                 "(version 1)",
                 "(deny default)",
+                # Other processes' arguments and environment (KERN_PROCARGS2) stay
+                # readable unless both rules deny them: (deny default) alone does
+                # not cover process-info-pidinfo.
+                '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))',
+                "(deny process-info-pidinfo (require-not (target same-sandbox)))",
                 f"(allow file-read-metadata {parent_metadata})",
                 f"(allow process-exec (literal {literal(executable)}))",
                 f"(allow file-read* (subpath {literal(root)}) (subpath {literal(runtime)}) "
