@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 from typing import Any
 
@@ -15,6 +16,7 @@ from geyser_sdk import (
     PackagePromotion,
     PackageUpload,
     ProblemError,
+    ReplayCreate,
     TaskCreate,
     TaskResponse,
     TransportError,
@@ -454,3 +456,138 @@ def test_sync_retry_recovers_first_transport_failure(
     assert calls[0].url == calls[1].url
     assert calls[0].headers == calls[1].headers
     assert calls[0].content == calls[1].content
+
+
+# Every client method that puts a caller-supplied id into the URL path, with
+# the other arguments it needs. A new method taking an id must be added here.
+_PATH_ID_CALLS: dict[str, tuple[tuple[str, ...], dict[str, Any]]] = {
+    "result": (("task_id",), {}),
+    "get_task": (("task_id",), {}),
+    "get_run": (("run_id",), {}),
+    "events": (("run_id",), {}),
+    "watch_events": (("run_id",), {}),
+    "trace": (("run_id",), {}),
+    "decide_approval": (
+        ("run_id", "approval_id"),
+        {
+            "decision": ApprovalDecision(
+                decision_id="decision-1",
+                decision="approve",
+                expected_approval_sequence=1,
+                binding_digest=SHA,
+                reason_code="test",
+            ),
+            "expected_run_sequence": 2,
+        },
+    ),
+    "get_approval": (("approval_id",), {}),
+    "promote_package": (
+        ("package_id",),
+        {
+            "promotion": PackagePromotion(
+                promotion_id="promotion-1", target="canary", expected_digest=SHA
+            )
+        },
+    ),
+    "revoke_package": (("package_id",), {"expected_digest": SHA}),
+    "cancel_run": (
+        ("run_id",),
+        {
+            "request": CancelRequest(
+                cancellation_id="cancel-1", expected_sequence=2, reason_code="test"
+            )
+        },
+    ),
+    "evaluate": (
+        ("run_id",),
+        {
+            "evaluation": EvaluationCreate(
+                evaluation_id="eval-test-1",
+                expected_sequence=2,
+                evaluator_ref="eval:test",
+                verdict="pass",
+                score=1,
+            )
+        },
+    ),
+    "fork": (
+        ("run_id",),
+        {"fork": ForkCreate(fork_key="fork-test-1", mode="tool_stubbed", expected_sequence=2)},
+    ),
+    "replay": (
+        ("run_id",),
+        {"replay": ReplayCreate(fork_key="replay-key-1", expected_sequence=2, mode="model_only")},
+    ),
+}
+_HOSTILE_IDS = [
+    "../../customer/approvals/x",
+    "x/y",
+    "x?visibility=all",
+    "x#y",
+    ".",
+    "..",
+    "",
+    "x%2Fresult",
+    "x" * 129,
+    "x\n",
+    "x y",
+]
+
+
+def _path_id_methods(cls: type) -> set[str]:
+    return {
+        name
+        for name, member in inspect.getmembers(cls, inspect.isfunction)
+        if not name.startswith("_")
+        and any(parameter.endswith("_id") for parameter in inspect.signature(member).parameters)
+    }
+
+
+def test_every_path_id_method_is_covered() -> None:
+    assert _path_id_methods(GeyserClient) == set(_PATH_ID_CALLS)
+    assert _path_id_methods(AsyncGeyserClient) == set(_PATH_ID_CALLS)
+
+
+@pytest.mark.parametrize("hostile", _HOSTILE_IDS)
+def test_sync_path_ids_cannot_change_the_route(hostile: str) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response_for(request)
+
+    with GeyserClient(
+        "https://api.example", "dev-token", transport=httpx.MockTransport(handler)
+    ) as client:
+        for name, (ids, extra) in _PATH_ID_CALLS.items():
+            for position in ids:
+                arguments = {key: "id-1" for key in ids} | {position: hostile} | extra
+                with pytest.raises(ValueError):
+                    result = getattr(client, name)(**arguments)
+                    if inspect.isgenerator(result):
+                        list(result)
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hostile", _HOSTILE_IDS)
+async def test_async_path_ids_cannot_change_the_route(hostile: str) -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return response_for(request)
+
+    async with AsyncGeyserClient(
+        "https://api.example", "dev-token", transport=httpx.MockTransport(handler)
+    ) as client:
+        for name, (ids, extra) in _PATH_ID_CALLS.items():
+            for position in ids:
+                arguments = {key: "id-1" for key in ids} | {position: hostile} | extra
+                with pytest.raises(ValueError):
+                    result = getattr(client, name)(**arguments)
+                    if inspect.isasyncgen(result):
+                        [item async for item in result]
+                    else:
+                        await result
+    assert requests == []

@@ -24,6 +24,21 @@ class DeviceAuthorization:
     verification_uri: str
     expires_in: int
     interval: int
+    # Whether the approval page is on the sign-in origin. Only then does
+    # login_device open it; otherwise the caller should say why it didn't.
+    verification_uri_trusted: bool = False
+
+
+def _on_sign_in_origin(page: object, base_url: str) -> bool:
+    """An https (or exact loopback http) page on base_url's own origin."""
+    if not isinstance(page, str):
+        return False
+    try:
+        parsed = urlsplit(validate_api_url(page))
+    except ValueError:
+        return False
+    base = urlsplit(base_url)
+    return parsed.scheme == base.scheme and parsed.netloc == base.netloc
 
 
 def login_device(
@@ -52,10 +67,13 @@ def login_device(
             verification_uri=body["verification_uri"],
             expires_in=int(body["expires_in"]),
             interval=int(body["interval"]),
+            verification_uri_trusted=_on_sign_in_origin(body["verification_uri"], base_url),
         )
         if notify:
             notify(device)
-        if open_browser:
+        # webbrowser hands the string to the OS, which opens any registered
+        # scheme, so open only Geyser's own approval page.
+        if open_browser and device.verification_uri_trusted:
             webbrowser.open(device.verification_uri)
         deadline = time.monotonic() + device.expires_in
         interval = max(1, device.interval)
