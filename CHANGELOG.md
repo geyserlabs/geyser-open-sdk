@@ -3,6 +3,14 @@
 This project follows Semantic Versioning. Developer API compatibility is tracked separately by
 the date-versioned schema/API contract.
 
+## 0.3.5
+
+- `geyser login` opens the approval page only when it is on your sign-in server's own address (https, or http on this computer). Otherwise it prints the address for you to check and open yourself.
+- The SDK refuses an id that would change a request's path, such as one containing `/` or `..`, so an id from somewhere you don't control can't send your key to a different route.
+- Extension handlers get a tighter sandbox. On Linux they can no longer use io_uring, bpf, perf_event_open, the kernel keyring or userfaultfd. On macOS they can no longer read other processes' environments.
+- Approval decisions accept the voicemail and phone-menu attestations in the OpenAPI contract.
+- Current dependencies: httpx 0.29.0, pydantic 2.14.4, platformdirs 4.14.9.
+
 ## 0.3.4
 
 - The macOS standalone CLI is built on macOS 15 (GitHub retired the macOS 14 runners, which stopped the 0.3.3 release before it published anything; 0.3.3 was never released).
