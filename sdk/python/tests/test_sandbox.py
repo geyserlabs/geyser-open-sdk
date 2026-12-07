@@ -4,6 +4,7 @@ import ctypes
 import errno
 import inspect
 import os
+import re
 import secrets
 import socket
 import subprocess
@@ -177,3 +178,58 @@ def test_missing_sandbox_and_path_escape_fail_closed(
     monkeypatch.setattr("geyser_sdk.sandbox.available", lambda *_args: False)
     with pytest.raises(SandboxUnavailable):
         run_handler(package, "handler.py:run", {})
+
+
+# name: (x86_64, aarch64)
+_KERNEL_SURFACE = {
+    "add_key": (248, 217),
+    "request_key": (249, 218),
+    "keyctl": (250, 219),
+    "perf_event_open": (298, 241),
+    "bpf": (321, 280),
+    "userfaultfd": (323, 282),
+    "io_uring_setup": (425, 425),
+    "io_uring_enter": (426, 426),
+    "io_uring_register": (427, 427),
+}
+
+
+def _denied(arch_value: str) -> set[int]:
+    from geyser_sdk import sandbox
+
+    block = sandbox._BOOTSTRAP.split(f"arch = {arch_value}", 1)[1]
+    listed = re.search(r"denied = \[([0-9,\s]+)\]", block)
+    assert listed is not None
+    return {int(number) for number in listed.group(1).split(",") if number.strip()}
+
+
+@pytest.mark.parametrize(("arch_value", "column"), [("0xc000003e", 0), ("0xc00000b7", 1)])
+def test_syscall_filter_denies_kernel_attack_surface(arch_value: str, column: int) -> None:
+    denied = _denied(arch_value)
+    missing = {name for name, numbers in _KERNEL_SURFACE.items() if numbers[column] not in denied}
+    assert missing == set()
+
+
+_KERNEL_SURFACE_HANDLER = (
+    "import ctypes\n"
+    "def run(value):\n"
+    " libc = ctypes.CDLL(None, use_errno=True)\n"
+    " out = {}\n"
+    " for name, number in value.items():\n"
+    "  ctypes.set_errno(0)\n"
+    "  result = libc.syscall(number, 0, 0, 0, 0, 0)\n"
+    "  out[name] = [result, ctypes.get_errno()]\n"
+    " return out\n"
+)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the syscall filter is Linux's")
+def test_kernel_attack_surface_syscalls_fail_with_eperm(package: Path) -> None:
+    import platform
+
+    column = 0 if platform.machine() in {"x86_64", "amd64"} else 1
+    (package / "handler.py").write_text(_KERNEL_SURFACE_HANDLER)
+    calls = {name: numbers[column] for name, numbers in _KERNEL_SURFACE.items()}
+    assert run_handler(package, "handler.py:run", calls) == {
+        name: [-1, errno.EPERM] for name in calls
+    }

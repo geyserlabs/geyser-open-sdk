@@ -48,10 +48,15 @@ if sys.platform == 'linux':
     machine = platform.machine()
     if machine in {'x86_64', 'amd64'}:
         arch = 0xc000003e
-        denied = [41,42,53,56,57,58,59,101,165,166,272,308,310,311,322,435]
+        # socket..execveat, clone3; then add_key, request_key, keyctl, perf_event_open,
+        # bpf, userfaultfd and io_uring_setup/enter/register: kernel attack surface a
+        # JSON handler never needs.
+        denied = [41,42,53,56,57,58,59,101,165,166,272,308,310,311,322,435,
+                  248,249,250,298,321,323,425,426,427]
     elif machine in {'aarch64', 'arm64'}:
         arch = 0xc00000b7
-        denied = [39,40,97,117,198,199,203,220,221,268,270,271,281,435]
+        denied = [39,40,97,117,198,199,203,220,221,268,270,271,281,435,
+                  217,218,219,241,280,282,425,426,427]
     else:
         raise RuntimeError('unsupported sandbox architecture')
     class Filter(ctypes.Structure):
