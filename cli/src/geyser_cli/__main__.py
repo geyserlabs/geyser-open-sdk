@@ -528,6 +528,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                         },
                         machine=args.json,
                     )
+                    if not args.no_browser and not device.verification_uri_trusted:
+                        print(
+                            "geyser: not opening the approval page in a browser: it is not "
+                            f"on {args.api_url}",
+                            file=sys.stderr,
+                        )
 
                 value = login_device(
                     args.api_url,

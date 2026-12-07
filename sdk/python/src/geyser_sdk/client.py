@@ -52,6 +52,16 @@ ModelT = TypeVar("ModelT", bound=BaseModel)
 TokenProvider = Callable[[], str]
 _RETRYABLE = frozenset({408, 429, 502, 503, 504})
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_PATH_ID = re.compile(r"[A-Za-z0-9._-]{1,128}")
+
+
+def _path_id(value: str) -> str:
+    """An id placed in a URL path. Anything that could change the route (a
+    slash, a dot segment, a query, an encoded character) is refused, so an
+    untrusted id can't send the caller's token to another endpoint."""
+    if not isinstance(value, str) or not _PATH_ID.fullmatch(value) or value in {".", ".."}:
+        raise ValueError("ids are 1 to 128 letters, digits, '.', '_' or '-'")
+    return value
 
 
 def _token_provider(token: str | TokenProvider) -> TokenProvider:
@@ -181,7 +191,9 @@ class AsyncGeyserClient:
         )
 
     async def result(self, task_id: str) -> ResultResponse:
-        return await self._request("GET", f"/api/v1/tasks/{task_id}/result", ResultResponse)
+        return await self._request(
+            "GET", f"/api/v1/tasks/{_path_id(task_id)}/result", ResultResponse
+        )
 
     async def create_task(self, task: TaskCreate, *, idempotency_key: str) -> TaskResponse:
         if not idempotency_key:
@@ -195,7 +207,7 @@ class AsyncGeyserClient:
         )
 
     async def get_task(self, task_id: str) -> TaskResponse:
-        return await self._request("GET", f"/api/v1/tasks/{task_id}", TaskResponse)
+        return await self._request("GET", f"/api/v1/tasks/{_path_id(task_id)}", TaskResponse)
 
     async def list_tasks(self, *, cursor: str = "", limit: int = 100) -> TaskPage:
         return await self._request(
@@ -236,7 +248,7 @@ class AsyncGeyserClient:
 
     async def get_run(self, run_id: str, *, customer: bool = False) -> RunResponse:
         prefix = "/api/v1/customer" if customer else "/api/v1"
-        return await self._request("GET", f"{prefix}/runs/{run_id}", RunResponse)
+        return await self._request("GET", f"{prefix}/runs/{_path_id(run_id)}", RunResponse)
 
     async def list_runs(
         self, *, cursor: str = "", limit: int = 100, customer: bool = False
@@ -267,7 +279,7 @@ class AsyncGeyserClient:
         prefix = "/api/v1/customer" if customer else "/api/v1"
         return await self._request(
             "GET",
-            f"{prefix}/runs/{run_id}/events",
+            f"{prefix}/runs/{_path_id(run_id)}/events",
             RunEventPage,
             params={"cursor": after_sequence, "limit": limit},
         )
@@ -297,7 +309,7 @@ class AsyncGeyserClient:
         prefix = "/api/v1/customer" if customer else "/api/v1"
         return await self._request(
             "GET",
-            f"{prefix}/runs/{run_id}/trace",
+            f"{prefix}/runs/{_path_id(run_id)}/trace",
             TraceResponse,
             params={"visibility": visibility},
         )
@@ -312,7 +324,7 @@ class AsyncGeyserClient:
     ) -> RunResponse:
         return await self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/approvals/{approval_id}/decision",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/approvals/{_path_id(approval_id)}/decision",
             RunResponse,
             json=decision.model_dump(mode="json"),
             idempotency_key=decision.decision_id,
@@ -329,7 +341,7 @@ class AsyncGeyserClient:
 
     async def get_approval(self, approval_id: str) -> ApprovalResponse:
         return await self._request(
-            "GET", f"/api/v1/customer/approvals/{approval_id}", ApprovalResponse
+            "GET", f"/api/v1/customer/approvals/{_path_id(approval_id)}", ApprovalResponse
         )
 
     async def upload_package(
@@ -350,7 +362,7 @@ class AsyncGeyserClient:
     ) -> PackageResponse:
         return await self._request(
             "POST",
-            f"/api/v1/packages/{package_id}/promotions",
+            f"/api/v1/packages/{_path_id(package_id)}/promotions",
             PackageResponse,
             json=promotion.model_dump(mode="json"),
             idempotency_key=promotion.promotion_id,
@@ -360,7 +372,10 @@ class AsyncGeyserClient:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
             raise ValueError("expected_digest must identify exact package bytes")
         return await self._request(
-            "DELETE", f"/api/v1/packages/{package_id}", RevocationResponse, if_match=expected_digest
+            "DELETE",
+            f"/api/v1/packages/{_path_id(package_id)}",
+            RevocationResponse,
+            if_match=expected_digest,
         )
 
     async def list_packages(self, *, cursor: str = "", limit: int = 100) -> PackagePage:
@@ -371,7 +386,7 @@ class AsyncGeyserClient:
     async def cancel_run(self, run_id: str, request: CancelRequest) -> RunResponse:
         return await self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/cancel",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/cancel",
             RunResponse,
             json=request.model_dump(mode="json"),
             idempotency_key=request.cancellation_id,
@@ -381,7 +396,7 @@ class AsyncGeyserClient:
     async def evaluate(self, run_id: str, evaluation: EvaluationCreate) -> RunResponse:
         return await self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/evaluations",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/evaluations",
             RunResponse,
             json=evaluation.model_dump(mode="json"),
             idempotency_key=evaluation.evaluation_id,
@@ -391,7 +406,7 @@ class AsyncGeyserClient:
     async def fork(self, run_id: str, fork: ForkCreate) -> ForkResponse:
         return await self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/forks",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/forks",
             ForkResponse,
             json=fork.model_dump(mode="json"),
             idempotency_key=fork.fork_key,
@@ -402,7 +417,7 @@ class AsyncGeyserClient:
         """Create a new project task; requires current customer decision authority."""
         return await self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/replays",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/replays",
             TaskResponse,
             json=replay.model_dump(mode="json"),
             idempotency_key=replay.fork_key,
@@ -483,7 +498,7 @@ class GeyserClient:
         )
 
     def result(self, task_id: str) -> ResultResponse:
-        return self._request("GET", f"/api/v1/tasks/{task_id}/result", ResultResponse)
+        return self._request("GET", f"/api/v1/tasks/{_path_id(task_id)}/result", ResultResponse)
 
     def create_task(self, task: TaskCreate, *, idempotency_key: str) -> TaskResponse:
         if not idempotency_key:
@@ -497,7 +512,7 @@ class GeyserClient:
         )
 
     def get_task(self, task_id: str) -> TaskResponse:
-        return self._request("GET", f"/api/v1/tasks/{task_id}", TaskResponse)
+        return self._request("GET", f"/api/v1/tasks/{_path_id(task_id)}", TaskResponse)
 
     def list_tasks(self, *, cursor: str = "", limit: int = 100) -> TaskPage:
         return self._request(
@@ -537,7 +552,7 @@ class GeyserClient:
 
     def get_run(self, run_id: str, *, customer: bool = False) -> RunResponse:
         prefix = "/api/v1/customer" if customer else "/api/v1"
-        return self._request("GET", f"{prefix}/runs/{run_id}", RunResponse)
+        return self._request("GET", f"{prefix}/runs/{_path_id(run_id)}", RunResponse)
 
     def list_runs(self, *, cursor: str = "", limit: int = 100, customer: bool = False) -> RunPage:
         prefix = "/api/v1/customer" if customer else "/api/v1"
@@ -565,7 +580,7 @@ class GeyserClient:
         prefix = "/api/v1/customer" if customer else "/api/v1"
         return self._request(
             "GET",
-            f"{prefix}/runs/{run_id}/events",
+            f"{prefix}/runs/{_path_id(run_id)}/events",
             RunEventPage,
             params={"cursor": after_sequence, "limit": limit},
         )
@@ -595,7 +610,7 @@ class GeyserClient:
         prefix = "/api/v1/customer" if customer else "/api/v1"
         return self._request(
             "GET",
-            f"{prefix}/runs/{run_id}/trace",
+            f"{prefix}/runs/{_path_id(run_id)}/trace",
             TraceResponse,
             params={"visibility": visibility},
         )
@@ -610,7 +625,7 @@ class GeyserClient:
     ) -> RunResponse:
         return self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/approvals/{approval_id}/decision",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/approvals/{_path_id(approval_id)}/decision",
             RunResponse,
             json=decision.model_dump(mode="json"),
             idempotency_key=decision.decision_id,
@@ -626,7 +641,9 @@ class GeyserClient:
         )
 
     def get_approval(self, approval_id: str) -> ApprovalResponse:
-        return self._request("GET", f"/api/v1/customer/approvals/{approval_id}", ApprovalResponse)
+        return self._request(
+            "GET", f"/api/v1/customer/approvals/{_path_id(approval_id)}", ApprovalResponse
+        )
 
     def upload_package(self, package: PackageUpload, *, idempotency_key: str) -> PackageResponse:
         if not idempotency_key:
@@ -642,7 +659,7 @@ class GeyserClient:
     def promote_package(self, package_id: str, promotion: PackagePromotion) -> PackageResponse:
         return self._request(
             "POST",
-            f"/api/v1/packages/{package_id}/promotions",
+            f"/api/v1/packages/{_path_id(package_id)}/promotions",
             PackageResponse,
             json=promotion.model_dump(mode="json"),
             idempotency_key=promotion.promotion_id,
@@ -652,7 +669,10 @@ class GeyserClient:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest):
             raise ValueError("expected_digest must identify exact package bytes")
         return self._request(
-            "DELETE", f"/api/v1/packages/{package_id}", RevocationResponse, if_match=expected_digest
+            "DELETE",
+            f"/api/v1/packages/{_path_id(package_id)}",
+            RevocationResponse,
+            if_match=expected_digest,
         )
 
     def list_packages(self, *, cursor: str = "", limit: int = 100) -> PackagePage:
@@ -663,7 +683,7 @@ class GeyserClient:
     def cancel_run(self, run_id: str, request: CancelRequest) -> RunResponse:
         return self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/cancel",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/cancel",
             RunResponse,
             json=request.model_dump(mode="json"),
             idempotency_key=request.cancellation_id,
@@ -673,7 +693,7 @@ class GeyserClient:
     def evaluate(self, run_id: str, evaluation: EvaluationCreate) -> RunResponse:
         return self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/evaluations",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/evaluations",
             RunResponse,
             json=evaluation.model_dump(mode="json"),
             idempotency_key=evaluation.evaluation_id,
@@ -683,7 +703,7 @@ class GeyserClient:
     def fork(self, run_id: str, fork: ForkCreate) -> ForkResponse:
         return self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/forks",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/forks",
             ForkResponse,
             json=fork.model_dump(mode="json"),
             idempotency_key=fork.fork_key,
@@ -694,7 +714,7 @@ class GeyserClient:
         """Create a new project task; requires current customer decision authority."""
         return self._request(
             "POST",
-            f"/api/v1/customer/runs/{run_id}/replays",
+            f"/api/v1/customer/runs/{_path_id(run_id)}/replays",
             TaskResponse,
             json=replay.model_dump(mode="json"),
             idempotency_key=replay.fork_key,
